@@ -86,8 +86,8 @@ footer a{color:var(--dim)}
 <button id="ask" hidden>Where am I?</button>
 <a id="goHome" target="_blank" rel="noopener" hidden>Directions home</a>
 <div class="row">
-  <button id="hear" aria-pressed="false">Voice control off</button>
-  <button id="mute" aria-pressed="false">Voice on</button>
+  <button id="hear" aria-pressed="false">🎤 Not listening</button>
+  <button id="mute" aria-pressed="false">🔊 Speaking on</button>
   <button id="demo" aria-pressed="false">Demo drive</button>
 </div>
 <p id="msg"></p>
@@ -208,11 +208,13 @@ function describe(lat,lon){
 }
 
 // ---- speech
+let saidAt=0;
 let voice=null,muted=store.get('muted',false);
 function pickVoice(){const v=speechSynthesis.getVoices();voice=v.find(x=>/en-GB/i.test(x.lang)&&/female|serena|kate|libby|sonia|google uk/i.test(x.name))||v.find(x=>/en-GB/i.test(x.lang))||v.find(x=>/^en/i.test(x.lang))||null}
 if('speechSynthesis'in window){pickVoice();speechSynthesis.onvoiceschanged=pickVoice}
 function say(t,force){
   if((muted&&!force)||!('speechSynthesis'in window))return;
+  quietEar();saidAt=Date.now();
   speechSynthesis.cancel();
   const u=new SpeechSynthesisUtterance(t);if(voice)u.voice=voice;u.lang='en-GB';u.rate=+$('rate').value;
   speechSynthesis.speak(u);
@@ -306,7 +308,7 @@ function startGps(){
     const a=p.coords.accuracy;
     setGps(a<50?'on':'weak','GPS ±'+Math.round(a)+' m');
     if(a>150)return;
-    msg('');update(p.coords.latitude,p.coords.longitude,a);
+    if($('msg').className)msg(hearing?LISTENING:'');update(p.coords.latitude,p.coords.longitude,a);
   },e=>{
     setGps('','GPS off');
     msg(e.code===1?'Location is blocked. Allow location for this page in your browser settings, then press Start again.':'Can’t get a GPS fix yet. Keep the phone where it can see the sky.',true);
@@ -318,11 +320,12 @@ $('start').addEventListener('click',()=>{
   say(' ',true); // unlock audio on iPhone
   keepAwake();startGps();
   $('start').hidden=true;$('ask').hidden=false;
+  if(SR&&store.get('hear',true)){setHear(true);msg(LISTENING)} // listens from the start; the microphone button turns it off, and that is remembered
 });
 $('ask').addEventListener('click',()=>{if(cur)say(sentence(cur),true);else say('Still finding the GPS signal.',true)});
 
 // ---- controls
-function setMute(m){muted=m;store.set('muted',m);$('mute').textContent=m?'Voice off':'Voice on';$('mute').setAttribute('aria-pressed',String(m));if(m&&'speechSynthesis'in window)speechSynthesis.cancel()}
+function setMute(m){muted=m;store.set('muted',m);$('mute').textContent=m?'🔇 Speaking off':'🔊 Speaking on';$('mute').setAttribute('aria-pressed',String(m));if(m&&'speechSynthesis'in window)speechSynthesis.cancel()}
 setMute(muted);
 $('mute').addEventListener('click',()=>setMute(!muted));
 for(const id of['sArea','sBor','sLm','sHome','sNet']){const v=store.get(id,null);if(v!==null)$(id).checked=v;$(id).addEventListener('change',()=>store.set(id,$(id).checked))}
@@ -362,7 +365,9 @@ showHome();
 
 // ---- voice control: say “where am I”, “how far from home”, “what’s near me” or “quiet”
 const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
+const LISTENING='Listening. Just say “Where am I?”, “How far from home?” or “What’s near me?”';
 let ear=null,hearing=false;
+function quietEar(){if(ear){try{ear.abort()}catch(e){}}}
 function answer(t){
   t=t.toLowerCase();
   if(/\b(quiet|stop talking|mute)\b/.test(t)){setMute(true);return true}
@@ -375,16 +380,17 @@ function answer(t){
 }
 function listen(){
   if(!hearing||ear||document.visibilityState!=='visible')return;
-  if('speechSynthesis'in window&&speechSynthesis.speaking){setTimeout(listen,400);return} // never listen to its own voice
+  // never listen to its own voice (some browsers go on reporting "speaking" after the end, so not for ever)
+  if('speechSynthesis'in window&&speechSynthesis.speaking&&Date.now()-saidAt<20000){setTimeout(listen,400);return}
   const r=ear=new SR();r.lang='en-GB';r.continuous=false;r.interimResults=false;r.maxAlternatives=3;
-  r.onresult=e=>{for(const x of e.results[e.results.length-1])if(answer(x.transcript))break};
-  r.onerror=e=>{if(/not-allowed|service-not-allowed|audio-capture/.test(e.error)){setHear(false);msg('Voice control needs the microphone. Allow it in your browser settings, then try again.',true)}};
+  r.onresult=e=>{const r0=e.results[e.results.length-1];let ok=false;for(const x of r0)if(ok=answer(x.transcript))break;if(!ok&&r0[0].transcript.trim())msg('I heard “'+r0[0].transcript.trim()+'”. Try “Where am I?”')};
+  r.onerror=e=>{if(/not-allowed|service-not-allowed|audio-capture/.test(e.error)){setHear(false);msg('To answer you, this page needs the microphone. Allow it (the icon beside the web address), then tap “Not listening”.',true)}};
   r.onend=()=>{ear=null;setTimeout(listen,500)};
   try{r.start()}catch(e){ear=null}
 }
-function setHear(on){hearing=on;$('hear').textContent=on?'Voice control on':'Voice control off';$('hear').setAttribute('aria-pressed',String(on));if(on)listen();else if(ear){try{ear.abort()}catch(e){}}}
+function setHear(on){hearing=on;$('hear').textContent=on?'🎤 Listening':'🎤 Not listening';$('hear').setAttribute('aria-pressed',String(on));if(on)listen();else if(ear){try{ear.abort()}catch(e){}}}
 if(!SR)$('hear').hidden=true;
-$('hear').addEventListener('click',()=>{setHear(!hearing);if(hearing)msg('Listening. Say “Where am I?”, “How far from home?” or “What’s near me?”')});
+$('hear').addEventListener('click',()=>{setHear(!hearing);store.set('hear',hearing);msg(hearing?LISTENING:'')});
 document.addEventListener('visibilitychange',listen);
 
 // ---- demo drive: Paddington to Shoreditch via Marylebone, Soho, Westminster, the South Bank and the City
